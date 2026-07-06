@@ -1,0 +1,14 @@
+# Build artifacts
+out/
+cache/
+
+# Environment
+.env
+.env.local
+
+# OS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
