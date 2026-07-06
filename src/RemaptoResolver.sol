@@ -25,21 +25,27 @@ interface IUpstream {
 contract RemaptoResolver {
     /* ---------- immutables ---------- */
 
-    bytes32 public immutable tldNode; // namehash of upstream TLD (e.g. namehash("wei"))
-    bytes32 public immutable parentSuffixNode; // namehash of the ENS parent (e.g. namehash("wei.remapto.eth"))
+    bytes32 public immutable tldNode;
+    bytes32 public immutable parentSuffixNode;
     address public immutable upstream;
 
     /* ---------- constants ---------- */
 
     // IExtendedResolver (ENSIP-10)
     bytes4 private constant IEXTENDED_RESOLVER = 0x9061b923;
+    // IERC7996 (ENSIP-22 / EIP-7996)
+    bytes4 private constant IERC7996 = 0x582de3e7;
     // ERC-165
     bytes4 private constant ERC165 = 0x01ffc9a7;
+    // eth.ens.resolver.extended.multicall (ENSIP-22 feature)
+    bytes4 private constant RESOLVE_MULTICALL = 0x96b62db8;
     // Resolver function selectors
     bytes4 private constant SEL_ADDR = 0x3b3b57de; // addr(bytes32)
     bytes4 private constant SEL_ADDR_COIN = 0xf1cb7e06; // addr(bytes32,uint256)
     bytes4 private constant SEL_TEXT = 0x59d1d43c; // text(bytes32,string)
     bytes4 private constant SEL_CONTENTHASH = 0xbc1c58d1; // contenthash(bytes32)
+    // multicall(bytes[])
+    bytes4 private constant SEL_MULTICALL = 0xac9650d8;
 
     /* ---------- errors ---------- */
 
@@ -69,6 +75,29 @@ contract RemaptoResolver {
         bytes calldata name,
         bytes calldata data
     ) external view returns (bytes memory) {
+        bytes4 selector = bytes4(data[:4]);
+
+        // Multicall: decode inner calls and resolve each for the same name.
+        if (selector == SEL_MULTICALL) {
+            bytes[] memory calls = abi.decode(data[4:], (bytes[]));
+            bytes[] memory results = new bytes[](calls.length);
+            for (uint256 i = 0; i < calls.length; i++) {
+                results[i] = this._resolveSingle(name, calls[i]);
+            }
+            return abi.encode(results);
+        }
+
+        return _resolveSingle(name, data);
+    }
+
+    /// @dev Internal single-call resolution. Exposed externally as
+    ///      `_resolveSingle` so `resolve()` can call it within a multicall
+    ///      loop without duplicating the namehash computation logic.
+    ///      Not part of any public interface — only callable via `resolve()`.
+    function _resolveSingle(
+        bytes calldata name,
+        bytes calldata data
+    ) public view returns (bytes memory) {
         bytes32 node = _computeNode(name);
         bytes4 selector = bytes4(data[:4]);
 
@@ -86,12 +115,21 @@ contract RemaptoResolver {
         revert UnsupportedSelector();
     }
 
-    /* ---------- ERC-165 ---------- */
+    /* ---------- ERC-165 / ENSIP-22 ---------- */
 
     function supportsInterface(
         bytes4 interfaceId
     ) external pure returns (bool) {
-        return interfaceId == IEXTENDED_RESOLVER || interfaceId == ERC165;
+        return
+            interfaceId == IEXTENDED_RESOLVER ||
+            interfaceId == IERC7996 ||
+            interfaceId == ERC165;
+    }
+
+    /// @notice ENSIP-22 contract features.
+    /// @dev    We support `eth.ens.resolver.extended.multicall` (0x96b62db8).
+    function supportsFeature(bytes4 featureId) external pure returns (bool) {
+        return featureId == RESOLVE_MULTICALL;
     }
 
     /* ---------- internals ---------- */
